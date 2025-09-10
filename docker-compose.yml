@@ -1,0 +1,24 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: transcript-app:cpu
+    ports:
+      - "8900:8000"
+    environment:
+      - WHISPER_MODEL_PATH=large-v3
+      - WHISPER_DEVICE=cpu
+      - WHISPER_COMPUTE_TYPE=int8_float32
+    volumes:
+      - model-cache:/root/.cache
+    deploy:
+      resources:
+        limits:
+          memory: 8g
+
+volumes:
+  model-cache:
+
+
+

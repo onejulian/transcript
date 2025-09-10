@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Transcripción Whisper local</title>
+    <style>
+      body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; padding: 20px; background: #0b1020; color: #e8eefc; }
+      .container { max-width: 900px; margin: 0 auto; }
+      h1 { margin: 0 0 16px; font-size: 24px; }
+      .card { background: #121b36; border: 1px solid #1f2a4a; border-radius: 12px; padding: 16px; }
+      label { display: block; font-size: 14px; margin-bottom: 6px; color: #cdd8f5; }
+      .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+      input[type="file"], select, button, input[type="checkbox"] { width: 100%; }
+      input[type="file"], select { padding: 10px; border-radius: 8px; border: 1px solid #2a3862; background: #0f1730; color: #e8eefc; }
+      .actions { display: flex; gap: 12px; margin-top: 12px; }
+      button { background: #3b82f6; border: none; color: white; padding: 10px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; }
+      button.secondary { background: #1f2a4a; border: 1px solid #2a3862; color: #cdd8f5; }
+      button:disabled { opacity: 0.6; cursor: not-allowed; }
+      .output { display: grid; grid-template-columns: 1fr; gap: 12px; margin-top: 16px; }
+      textarea { width: 100%; min-height: 240px; padding: 12px; border-radius: 8px; border: 1px solid #2a3862; background: #0f1730; color: #e8eefc; }
+      .small { font-size: 12px; color: #9fb2e8; }
+      .inline { display: inline-flex; align-items: center; gap: 8px; }
+      .footer { margin-top: 20px; color: #9fb2e8; font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <h1>Transcripción local con Whisper (faster-whisper)</h1>
+      <div class="card">
+        <div>
+          <label for="file">Archivo de audio/video</label>
+          <input id="file" type="file" accept="audio/*,video/*" />
+        </div>
+        <div class="row" style="margin-top: 12px;">
+          <div>
+            <label for="language">Idioma forzado (opcional)</label>
+            <select id="language">
+              <option value="">Auto</option>
+              <option value="es">Español</option>
+              <option value="en">Inglés</option>
+              <option value="pt">Portugués</option>
+              <option value="fr">Francés</option>
+              <option value="de">Alemán</option>
+              <option value="it">Italiano</option>
+              <option value="ja">Japonés</option>
+              <option value="zh">Chino</option>
+            </select>
+          </div>
+          <div>
+            <label>&nbsp;</label>
+            <div class="inline">
+              <input id="translate" type="checkbox" />
+              <span class="small">Traducir a inglés</span>
+            </div>
+            <div class="inline" style="margin-top: 6px;">
+              <input id="wordTimestamps" type="checkbox" />
+              <span class="small">Timestamps por palabra</span>
+            </div>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="btnTranscribe">Transcribir</button>
+          <button id="btnTranscribeStream">Transcribir (stream)</button>
+          <button id="btnSrt" class="secondary">Descargar SRT</button>
+        </div>
+        <div class="output">
+          <textarea id="result" placeholder="La transcripción aparecerá aquí..."></textarea>
+          <pre id="meta" class="small"></pre>
+        </div>
+      </div>
+      <div class="footer">El procesamiento ocurre localmente usando tu hardware (CPU/GPU).</div>
+    </div>
+
+    <script>
+      const $ = (sel) => document.querySelector(sel);
+      const apiBase = location.origin;
+
+      function formFromUI(includeWordTimestamps) {
+        const f = new FormData();
+        const file = $('#file').files[0];
+        if (!file) throw new Error('Selecciona un archivo');
+        f.append('file', file);
+        const lang = $('#language').value;
+        if (lang) f.append('language', lang);
+        if ($('#translate').checked) f.append('translate', 'true');
+        if (includeWordTimestamps && $('#wordTimestamps').checked) f.append('word_timestamps', 'true');
+        return f;
+      }
+
+      async function transcribe() {
+        const btn = $('#btnTranscribe');
+        btn.disabled = true; btn.textContent = 'Transcribiendo...';
+        $('#result').value = '';
+        $('#meta').textContent = '';
+        try {
+          const form = formFromUI(true);
+          const res = await fetch(`${apiBase}/api/transcribe`, { method: 'POST', body: form });
+          if (!res.ok) throw new Error(await res.text());
+          const data = await res.json();
+          $('#result').value = data.text;
+          $('#meta').textContent = JSON.stringify(data.info, null, 2);
+        } catch (err) {
+          alert('Error: ' + err.message);
+        } finally {
+          btn.disabled = false; btn.textContent = 'Transcribir';
+        }
+      }
+
+      async function transcribeStream() {
+        const btn = $('#btnTranscribeStream');
+        btn.disabled = true; btn.textContent = 'Transcribiendo...';
+        $('#result').value = '';
+        $('#meta').textContent = '';
+        try {
+          const form = formFromUI(true);
+          const res = await fetch(`${apiBase}/api/transcribe.stream`, { method: 'POST', body: form });
+          if (!res.ok) throw new Error(await res.text());
+
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let idx;
+            while ((idx = buffer.indexOf('\n')) >= 0) {
+              const line = buffer.slice(0, idx).trim();
+              buffer = buffer.slice(idx + 1);
+              if (!line) continue;
+              let msg;
+              try { msg = JSON.parse(line); } catch { continue; }
+              if (msg.type === 'segment') {
+                $('#result').value += (msg.segment.text + ' ');
+                $('#result').scrollTop = $('#result').scrollHeight;
+              } else if (msg.type === 'done') {
+                $('#meta').textContent = JSON.stringify(msg.info, null, 2);
+              }
+            }
+          }
+        } catch (err) {
+          alert('Error: ' + err.message);
+        } finally {
+          btn.disabled = false; btn.textContent = 'Transcribir (stream)';
+        }
+      }
+
+      async function downloadSrt() {
+        const btn = $('#btnSrt');
+        btn.disabled = true; btn.textContent = 'Generando SRT...';
+        try {
+          const form = formFromUI(false);
+          const res = await fetch(`${apiBase}/api/transcribe.srt`, { method: 'POST', body: form });
+          if (!res.ok) throw new Error(await res.text());
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url; a.download = 'transcription.srt'; a.click();
+          URL.revokeObjectURL(url);
+        } catch (err) {
+          alert('Error: ' + err.message);
+        } finally {
+          btn.disabled = false; btn.textContent = 'Descargar SRT';
+        }
+      }
+
+      $('#btnTranscribe').addEventListener('click', transcribe);
+      $('#btnTranscribeStream').addEventListener('click', transcribeStream);
+      $('#btnSrt').addEventListener('click', downloadSrt);
+    </script>
+  </body>
+  </html>
+
+
+
